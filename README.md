@@ -1,141 +1,133 @@
-# DYGEARQ
+﻿# DYGEARQ
 
-iOS 抖音「强制最高画质」自签 dylib（非越狱，注入式）。
+iOS 鎶栭煶銆屽己鍒舵渶楂樼敾璐ㄣ€嶈嚜绛?dylib锛堥潪瓒婄嫳锛屾敞鍏ュ紡锛夈€?
+> 鐩爣鐗堟湰锛氭姈闊?**41.2.0锛?12021锛?*锛宨OS 27.0.1锛宨Phone 16 Pro Max銆?> 鏈哄埗涓?*鍙 getter 鎺ョ**锛屼笉淇敼鎶栭煶浠讳綍妯″瀷瀵硅薄銆?
+## 1. 缁撹鍏堣
 
-> 目标版本：抖音 **41.2.0（412021）**，iOS 27.0.1，iPhone 16 Pro Max。
-> 机制为**只读 getter 接管**，不修改抖音任何模型对象。
+鎶栭煶 iOS 鍦?`AWEVideoModel` 涓婂悓鏃跺瓨鍦ㄤ袱浠界爜娴佹暟鎹細
 
-## 1. 结论先行
-
-抖音 iOS 在 `AWEVideoModel` 上同时存在两份码流数据：
-
-| 字段 | 内容 | 实测 |
+| 瀛楁 | 鍐呭 | 瀹炴祴 |
 |---|---|---|
-| `bitrateModels` | 服务端**已选中**的 1 条流 | count = 1 |
-| `manualBitrateModels` | **完整码流梯子**（清晰度菜单的数据源） | count = 3~7 |
-| `bitrateRawData` | 原始码流数据（接口原始） | 0~8 |
-| `bitrateModels_origin` | 原始模型列表 | 多为 0 |
+| `bitrateModels` | 鏈嶅姟绔?*宸查€変腑**鐨?1 鏉℃祦 | count = 1 |
+| `manualBitrateModels` | **瀹屾暣鐮佹祦姊瓙**锛堟竻鏅板害鑿滃崟鐨勬暟鎹簮锛?| count = 3~7 |
+| `bitrateRawData` | 鍘熷鐮佹祦鏁版嵁锛堟帴鍙ｅ師濮嬶級 | 0~8 |
+| `bitrateModels_origin` | 鍘熷妯″瀷鍒楄〃 | 澶氫负 0 |
 
-播放器实际取流走的是 `AWEVideoModel` 的 getter：
-
+鎾斁鍣ㄥ疄闄呭彇娴佽蛋鐨勬槸 `AWEVideoModel` 鐨?getter锛?
 - `- (NSArray *)bitrateModels`
 - `- (AWEURLModel *)playURL`
 - `- (AWEVideoBSModel *)playBSModel`
 
-因此**不需要写回模型**，只要在这三个 getter 里返回「梯子中最高档」那一条即可。
-这是本项目唯一的核心实现，也是 DYYY（MIT）采用的同类思路；本项目把它适配到
-`manualBitrateModels` 才是梯子的 41.2.0 版本，并按**分辨率优先**选档。
-
-日志实测（v17）：
+鍥犳**涓嶉渶瑕佸啓鍥炴ā鍨?*锛屽彧瑕佸湪杩欎笁涓?getter 閲岃繑鍥炪€屾瀛愪腑鏈€楂樻。銆嶉偅涓€鏉″嵆鍙€?杩欐槸鏈」鐩敮涓€鐨勬牳蹇冨疄鐜帮紝涔熸槸 DYYY锛圡IT锛夐噰鐢ㄧ殑鍚岀被鎬濊矾锛涙湰椤圭洰鎶婂畠閫傞厤鍒?`manualBitrateModels` 鎵嶆槸姊瓙鐨?41.2.0 鐗堟湰锛屽苟鎸?*鍒嗚鲸鐜囦紭鍏?*閫夋。銆?
+鏃ュ織瀹炴祴锛坴17锛夛細
 
 ```
-选档[bitrateModels] gear=1080_1_2 1080x1350 rate=539608（候选 5）
-选档[playURL]      gear=1080_…
-getter 命中 playBSModel: orig=(nil) manual=5
+閫夋。[bitrateModels] gear=1080_1_2 1080x1350 rate=539608锛堝€欓€?5锛?閫夋。[playURL]      gear=1080_鈥?getter 鍛戒腑 playBSModel: orig=(nil) manual=5
 ```
 
-## 2. 数据结构（AWEVideoBSModel，实测 21 个 ivar）
-
+## 2. 鏁版嵁缁撴瀯锛圓WEVideoBSModel锛屽疄娴?21 涓?ivar锛?
 ```
-_gearName      NSString    档位名，如 1080_1_2 / adapt_lowest_1080_1 / 4_1_1
-_qualityType   NSNumber    质量枚举
-_bitrate       NSNumber    码率（bps），选档主要依据之一
-_playAddr      AWEURLModel 播放地址；分辨率在 imageWidth/imageHeight
+_gearName      NSString    妗ｄ綅鍚嶏紝濡?1080_1_2 / adapt_lowest_1080_1 / 4_1_1
+_qualityType   NSNumber    璐ㄩ噺鏋氫妇
+_bitrate       NSNumber    鐮佺巼锛坆ps锛夛紝閫夋。涓昏渚濇嵁涔嬩竴
+_playAddr      AWEURLModel 鎾斁鍦板潃锛涘垎杈ㄧ巼鍦?imageWidth/imageHeight
 _isH265        NSNumber    1=H.264 / 2=ByteVC(H.265)
 _realBitrate / _videoBitrate / _vGearId / _vGearTag / _uVmaf
 _hdrType / _hdrBit / _videoFPS / _selectedSpeed / _videoExtra ...
 ```
 
-`AWEURLModel` 关键字段：`originURLList`（多 CDN 地址）、`imageWidth`、`imageHeight`、
-`URLKey`、`fileHash`。
+`AWEURLModel` 鍏抽敭瀛楁锛歚originURLList`锛堝 CDN 鍦板潃锛夈€乣imageWidth`銆乣imageHeight`銆?`URLKey`銆乣fileHash`銆?
+閫夋。绠楁硶锛圱weak.m `DKQPickBestModel`锛夛細
 
-选档算法（Tweak.m `DKQPickBestModel`）：
+1. 鍒嗚鲸鐜囬潰绉?`imageWidth * imageHeight` 浼樺厛锛?2. 闈㈢Н鐩稿悓鍒欐瘮 `bitrate`锛?3. 杩斿洖璇?`AWEVideoBSModel`銆?
+## 3. Hook 娓呭崟
 
-1. 分辨率面积 `imageWidth * imageHeight` 优先；
-2. 面积相同则比 `bitrate`；
-3. 返回该 `AWEVideoBSModel`。
-
-## 3. Hook 清单
-
-| 类 | 方法 | 作用 |
+| 绫?| 鏂规硶 | 浣滅敤 |
 |---|---|---|
-| `AWEVideoModel` | `bitrateModels` | 返回梯子最高档（单元素数组） |
-| `AWEVideoModel` | `playURL` | 返回最高档的 `playAddr` |
-| `AWEVideoModel` | `playBSModel` | 返回最高档 `AWEVideoBSModel` |
-| `AWEPlayVideoViewController` | `setModel:` / `_bitrateRawDataWithVideoModel:` | 只读诊断 |
-| `AWEDPlayerViewController_Merge` | `setModel:` / `updateWithPlayerModel:` / `play` | 只读诊断 |
+| `AWEVideoModel` | `bitrateModels` | 杩斿洖姊瓙鏈€楂樻。锛堝崟鍏冪礌鏁扮粍锛?|
+| `AWEVideoModel` | `playURL` | 杩斿洖鏈€楂樻。鐨?`playAddr` |
+| `AWEVideoModel` | `playBSModel` | 杩斿洖鏈€楂樻。 `AWEVideoBSModel` |
+| `AWEPlayVideoViewController` | `setModel:` / `_bitrateRawDataWithVideoModel:` | 鍙璇婃柇 |
+| `AWEDPlayerViewController_Merge` | `setModel:` / `updateWithPlayerModel:` / `play` | 鍙璇婃柇 |
 
-所有 hook 只替换返回值，**不做任何 KVC 写入**。开关：`gEnabled`（总开关）、
-`gRewriteModels`（getter 接管）。
+鎵€鏈?hook 鍙浛鎹㈣繑鍥炲€硷紝**涓嶅仛浠讳綍 KVC 鍐欏叆**銆傚紑鍏筹細`gEnabled`锛堟€诲紑鍏筹級銆?`gRewriteModels`锛坓etter 鎺ョ锛夈€?
+## 4. 韪╄繃鐨勫潙锛堥噸瑕侊紝鍕块噸鐘級
 
-## 4. 踩过的坑（重要，勿重犯）
+1. **涓嶈鍐?`bitrateModels` / `manualGearType` / `switchableGearsType`**
+   - `manualGearType` 鏄灇涓撅紝涓嶆槸鏁扮粍涓嬫爣锛涘啓 manual 涓嬫爣鍒?bitrate 绱㈠紩绌洪棿浼氳秺鐣岋紱
+   - 鍐欏叡浜?feed 妯″瀷浼氳Е鍙?KVO 椋庢毚锛岃〃鐜颁负銆屾挱 3 绉掗棯閫€銆嶏紝涓斾笉鍙€嗐€?2. **涓嶈 `@autoreleasepool` 鍖呬綇杩斿洖 autoreleased 瀵硅薄鐨?getter**
+   - 姹犲湪 return 鏃跺洖鏀舵暟缁?鈫?璋冪敤鏂规嬁鍒版偓鍨傛寚閽堬紝蹇呭穿銆?3. **`DKQLog` 鏄?C `vsnprintf`锛屼笉鏀寔 `%@`**
+   - 鍘嗗彶浜嬫晠锛氭牸寮忎覆鏀规垚 `%s` 浣嗗疄鍙備粛鏄?`id` 鈫?娈甸敊璇紱鐜板凡寮€鍚?     `-Wformat -Wformat-signedness`锛岀敱缂栬瘧鍣ㄦ嫤鎴€?4. **hook 瀹夎椤哄簭**锛氬厛 `method_getImplementation` 鍐欏叆鍏ㄥ眬鍘熷疄鐜帮紝鍐?   `method_setImplementation`锛屽惁鍒欏瓨鍦ㄣ€宧ook 宸茬敓鏁堛€佸師瀹炵幇杩樻槸 NULL銆嶇殑绐楀彛锛屼細涓㈣皟鐢ㄣ€?5. **缁ф壙鏂规硶涓嶈鏀圭埗绫?Method**锛氫細姹℃煋鏁翠釜绫绘棌锛屾瀬绔椂 `gOrig == hook` 鑷€掑綊銆?6. 鏃ュ織涓庡彇鍊煎眰鐨勫巻鍙茬己闄蜂笌淇娓呭崟瑙?`docs/瀹℃煡鎶ュ憡-*.md`銆?
+## 5. 閰嶇疆涓庣洰鏍囧垎杈ㄧ巼
 
-1. **不要写 `bitrateModels` / `manualGearType` / `switchableGearsType`**
-   - `manualGearType` 是枚举，不是数组下标；写 manual 下标到 bitrate 索引空间会越界；
-   - 写共享 feed 模型会触发 KVO 风暴，表现为「播 3 秒闪退」，且不可逆。
-2. **不要 `@autoreleasepool` 包住返回 autoreleased 对象的 getter**
-   - 池在 return 时回收数组 → 调用方拿到悬垂指针，必崩。
-3. **`DKQLog` 是 C `vsnprintf`，不支持 `%@`**
-   - 历史事故：格式串改成 `%s` 但实参仍是 `id` → 段错误；现已开启
-     `-Wformat -Wformat-signedness`，由编译器拦截。
-4. **hook 安装顺序**：先 `method_getImplementation` 写入全局原实现，再
-   `method_setImplementation`，否则存在「hook 已生效、原实现还是 NULL」的窗口，会丢调用。
-5. **继承方法不要改父类 Method**：会污染整个类族，极端时 `gOrig == hook` 自递归。
-6. 日志与取值层的历史缺陷与修复清单见 `docs/审查报告-*.md`。
+### 5.1 鐜扮姸锛堥粯璁わ級
 
-## 5. 日志
+涓嶉檺鍒跺垎杈ㄧ巼锛屽缁堣繑鍥?`manualBitrateModels` 姊瓙閲?*鍒嗚鲸鐜囨渶楂?*鐨勪竴妗?锛堥潰绉紭鍏堬紝鍏舵鐮佺巼锛夈€傚缁濆ぇ澶氭暟瑙嗛灏辨槸璇ヨ棰戝彲鐢ㄧ殑鏈€楂樻。銆?
+### 5.2 缂栬瘧鏈熼攣瀹氱洰鏍囷紙宸叉敮鎸侊級
 
-路径（双写）：
-
-```
-<App 沙盒>/Documents/DYGEARQ.log
-<App 沙盒>/tmp/DYGEARQ.log
+`Tweak.m` 椤堕儴锛?
+```c
+/* 鐩爣鍒嗚鲸鐜囦笂闄愶紙鐭竟鍍忕礌锛夈€? = 涓嶉檺鍒讹紝濮嬬粓鍙栨瀛愰噷鏈€楂樻。銆?*/
+static const long long gTargetHeight = 0;
 ```
 
-默认（`gVerboseLog = 0`）只写：启动信息、hook 安装结果、前 3 条模型摘要、前 6 次选档。
-完整诊断需要把 `gVerboseLog` 改为 1 重新编译。
+| 鎯宠 | 鍙栧€?| 琛屼负 |
+|---|---|---|
+| 鏈€楂橈紙榛樿锛?| `0` | 姊瓙閲屾渶楂樻。 |
+| 閿?1080p | `1080` | 鍙湪鐭竟 鈮?080 鐨勫€欓€夐噷鎸戞渶楂橈紱娌℃湁鍙敤鍊欓€夋椂鍥為€€鍒版渶楂樻。 |
+| 閿?1440p | `1440` | 鍚屼笂 |
+| 閿?720p | `720` | 鐪佹祦閲忔ā寮?|
 
-## 6. 构建
+鏀瑰畬閲嶆柊鏋勫缓鍗冲彲锛屽惎鍔ㄦ棩蹇椾細鎵撳嵃 `targetH=鈥 鑷瘉銆?
+### 5.3 杩愯鏃堕厤缃紙瑙勫垝锛屽皻鏈疄鐜帮級
 
-### GitHub Actions（推荐）
+鐞嗘兂褰㈡€佹槸 `Documents/DYGEARQ.conf`锛?
+```ini
+enabled=1
+target_height=1080     # 0 = 鏈€楂?verbose=0
+```
 
-push 到 `main` 后自动构建（`macos-15-intel` + Theos + iOS 16.5 SDK），产物：
-`DYGEARQ-dylib` → `DYGEARQ.dylib`（arm64 + arm64e，ldid 签名）。
+鐩墠**娌℃湁瀹炵幇**锛屽師鍥犳槸闈炶秺鐙辩幆澧冧笅 App 娌欑洅鍐呯殑鍙啓閫氶亾涓嶇ǔ瀹氾細
 
-### 本地
+- WQFiles 鏄?*鍙**鐨勶紝鏃犳硶鍦ㄦ墜鏈轰笂鐩存帴鍐欒鏂囦欢锛?- 鎶栭煶榛樿涓嶅紑鍚?`UIFileSharingEnabled`锛屾枃浠?App 鐪嬩笉鍒板畠鐨?Documents锛?- 鑻ュ己琛屽疄鐜?璇绘枃浠?锛岀敤鎴锋嬁涓嶅埌缂栬緫鎵嬫锛岀瓑浜庢閰嶇疆銆?
+鍥犳鐜伴樁娈垫帹鑽?*缂栬瘧鏈熷父閲?*锛?.2锛夈€傝嫢鍚庣画鍑虹幇鍙啓閫氶亾锛堜緥濡傞€氳繃娉ㄥ叆鐨?鍏朵粬鎻掍欢鍐欐枃浠躲€佹垨鍋氫竴涓甫 UI 鐨勭嫭绔嬫彃浠讹級锛屽啀鎸?5.3 鐨勯敭鍚嶅疄鐜板嵆鍙紝
+涓嶉渶瑕佹敼 hook 閫昏緫銆?
+## 6. 鏃ュ織
+
+璺緞锛堝弻鍐欙級锛?
+```
+<App 娌欑洅>/Documents/DYGEARQ.log
+<App 娌欑洅>/tmp/DYGEARQ.log
+```
+
+榛樿锛坄gVerboseLog = 0`锛夊彧鍐欙細鍚姩淇℃伅銆乭ook 瀹夎缁撴灉銆佸墠 3 鏉℃ā鍨嬫憳瑕併€佸墠 6 娆￠€夋。銆?瀹屾暣璇婃柇闇€瑕佹妸 `gVerboseLog` 鏀逛负 1 閲嶆柊缂栬瘧銆?
+## 6. 鏋勫缓
+
+### GitHub Actions锛堟帹鑽愶級
+
+push 鍒?`main` 鍚庤嚜鍔ㄦ瀯寤猴紙`macos-15-intel` + Theos + iOS 16.5 SDK锛夛紝浜х墿锛?`DYGEARQ-dylib` 鈫?`DYGEARQ.dylib`锛坅rm64 + arm64e锛宭did 绛惧悕锛夈€?
+### 鏈湴
 
 ```bash
 export THEOS=~/theos
 make clean all
-# 产物：.theos/obj/debug/arm64/DYGEARQ.dylib
+# 浜х墿锛?theos/obj/debug/arm64/DYGEARQ.dylib
 ```
 
-## 7. 安装（非越狱）
+## 7. 瀹夎锛堥潪瓒婄嫳锛?
+鐢ㄧ鍚嶅伐鍏凤紙LCSign 绛夛級娉ㄥ叆鎶栭煶 IPA锛?
+1. 鍒犻櫎鏃ф彃浠舵潯鐩紙瑕嗙洊瀹夎涓嶇敓鏁堬級锛?2. 娣诲姞 `DYGEARQ.dylib`锛屾敞鍏ユ柟寮忛€夈€岄€氳繃涓荤▼搴忋€嶆垨銆岄€氳繃 LoadControl銆嶏紱
+3. 绛惧悕骞跺畨瑁咃紱
+4. 鎵撳紑鎶栭煶鍒疯棰戯紝瑙傚療 `Documents/DYGEARQ.log`銆?
+## 8. 宸查獙璇佹晥鏋?
+- AWEVideoBSModel 姊瓙 5 妗ｏ紙濡?720p 784kbps 鈫?鈥︼級锛屾挱鏀惧櫒鍙栧埌姊瓙涓渶楂樺垎杈ㄧ巼妗?  锛堢ず渚?1080x1350 / 539kbps锛夛紱
+- 涓昏鐢昏川鎻愬崌鏄庢樉锛屾斁澶у悗缁嗚妭娓呮櫚锛?- v16 / v17 / v18 杩炵画楠岃瘉鏃犻棯閫€銆?
+## 9. 宸茬煡闄愬埗
 
-用签名工具（LCSign 等）注入抖音 IPA：
-
-1. 删除旧插件条目（覆盖安装不生效）；
-2. 添加 `DYGEARQ.dylib`，注入方式选「通过主程序」或「通过 LoadControl」；
-3. 签名并安装；
-4. 打开抖音刷视频，观察 `Documents/DYGEARQ.log`。
-
-## 8. 已验证效果
-
-- AWEVideoBSModel 梯子 5 档（如 720p 784kbps → …），播放器取到梯子中最高分辨率档
-  （示例 1080x1350 / 539kbps）；
-- 主观画质提升明显，放大后细节清晰；
-- v16 / v17 / v18 连续验证无闪退。
-
-## 9. 已知限制
-
-- 服务端不下发更高档位时无解（模型里没有的档不能凭空造）；
-- 覆盖范围：短视频推荐流（`AWEPlayVideoViewController` / `AWEDPlayerViewController_Merge`）；
-  直播、下载暂未覆盖；
-- 抖音升级后类名/字段可能变化，需重新确认三个 getter 与 `manualBitrateModels`。
-
-## 10. 致谢与许可
-
-- getter 接管思路来自 [Wtrwx/DYYY](https://github.com/Wtrwx/DYYY)（MIT）；
-- 代码审查结论见 `docs/审查报告-Hook与改写层.md`、`docs/审查报告-日志与取值层.md`。
-
-本项目以 MIT 协议发布，见 `LICENSE`。
+- 鏈嶅姟绔笉涓嬪彂鏇撮珮妗ｄ綅鏃舵棤瑙ｏ紙妯″瀷閲屾病鏈夌殑妗ｄ笉鑳藉嚟绌洪€狅級锛?- 瑕嗙洊鑼冨洿锛氱煭瑙嗛鎺ㄨ崘娴侊紙`AWEPlayVideoViewController` / `AWEDPlayerViewController_Merge`锛夛紱
+  鐩存挱銆佷笅杞芥殏鏈鐩栵紱
+- 鎶栭煶鍗囩骇鍚庣被鍚?瀛楁鍙兘鍙樺寲锛岄渶閲嶆柊纭涓変釜 getter 涓?`manualBitrateModels`銆?
+## 10. 鑷磋阿涓庤鍙?
+- getter 鎺ョ鎬濊矾鏉ヨ嚜 [Wtrwx/DYYY](https://github.com/Wtrwx/DYYY)锛圡IT锛夛紱
+- 浠ｇ爜瀹℃煡缁撹瑙?`docs/瀹℃煡鎶ュ憡-Hook涓庢敼鍐欏眰.md`銆乣docs/瀹℃煡鎶ュ憡-鏃ュ織涓庡彇鍊煎眰.md`銆?
+鏈」鐩互 MIT 鍗忚鍙戝竷锛岃 `LICENSE`銆?

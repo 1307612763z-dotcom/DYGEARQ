@@ -163,6 +163,9 @@ static int gEngine = 1;
 static int gRewrite = 0;   /* 0 = 只诊断；本版已删除全部写回路径，此开关仅在启动日志里自证为 0 */
 static int gRewriteModels = 1;   /* v16：getter 接管（只读，不写模型） */
 static int gVerboseLog = 0;      /* v18：0=只留关键日志；1=完整诊断 */
+/* 目标分辨率上限（短边像素）。0 = 不限制，始终取梯子里最高档。
+   想锁定 1080p 就改成 1080，锁定 1440p 就改成 1440；编译期生效。 */
+static const long long gTargetHeight = 0;
 static int gLog = 1;
 static int gVerbose;
 static int gMode;                  /* 0=auto，否则为目标短边像素 */
@@ -1031,6 +1034,8 @@ static id DKQPickBestModel(id models) {
     unsigned long count = DKQCount(models);
     id best = nil;
     long long bestScore = -1;
+    id bestFit = nil;
+    long long bestFitScore = -1;
     for (unsigned long i = 0; i < count && i < 32; i++) {
         id model = DKQIndex(models, i);
         if (!model) continue;
@@ -1038,13 +1043,22 @@ static id DKQPickBestModel(id models) {
         id addr = DKQValue(model, gKeyPlayAddr);
         long long width = DKQInt(DKQValue(addr, gKeyImageWidth));
         long long height = DKQInt(DKQValue(addr, gKeyImageHeight));
+        long long shortSide = (width > 0 && height > 0) ? (width < height ? width : height) : 0;
         long long area = (width > 0 && height > 0) ? width * height : 0;
         long long score = area * 1000000 + (rate > 0 ? rate : 0);
         if (score > bestScore) {
             bestScore = score;
             best = model;
         }
+        /* gTargetHeight > 0 时，优先在“短边 <= 目标”的候选中挑最高 */
+        if (gTargetHeight > 0 && shortSide > 0 && shortSide <= gTargetHeight) {
+            if (score > bestFitScore) {
+                bestFitScore = score;
+                bestFit = model;
+            }
+        }
     }
+    if (gTargetHeight > 0 && bestFit) return bestFit;
     return best;
 }
 
@@ -1173,7 +1187,7 @@ static void DKQInstallVideoModelHooks(void) {
     }
     DKQLogOnce("getter hook: bitrateModels=%d playURL=%d playBSModel=%d",
                gOrigBitrateModelsGetter ? 1 : 0, gOrigPlayURLGetter ? 1 : 0,
-               gOrigPlayBSModelGetter ? 1 : 0);
+               gOrigPlayBSModelGetter ? 1 : 0, gTargetHeight);
 }
 
 static void DKQInstallHooks(void) {
