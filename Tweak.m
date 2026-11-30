@@ -163,6 +163,11 @@ static int gEngine = 0;   /* v21：默认关闭引擎层切档（getter 已保�
 static int gRewrite = 0;   /* 0 = 只诊断；本版已删除全部写回路径，此开关仅在启动日志里自证为 0 */
 static int gRewriteModels = 1;   /* v16：getter 接管（只读，不写模型） */
 static int gVerboseLog = 0;      /* v18：0=只留关键日志；1=完整诊断 */
+
+/* v22: remember last pick so the bitrate callback can verify actual playback */
+static long long gPickRate = 0, gPickW = 0, gPickH = 0;
+static char gPickGear[80] = "";
+static int gPickSeq = 0, gVerifiedSeq = -1;
 /* 目标分辨率上限（短边像素）。0 = 不限制，始终取梯子里最高档。
    想锁定 1080p 就改成 1080，锁定 1440p 就改成 1440；编译期生效。 */
 static long long gTargetHeight = 0;   /* 允许被 DYGEARQ.conf 的 target_height 覆盖 */
@@ -808,11 +813,21 @@ static void DKQNotePlayback(id vc, unsigned long long resolution, long long bitr
 
     static double lastLog = 0;
     double now = [(id)objc_getClass("NSDate") timeIntervalSinceReferenceDate];
-    if (now - lastLog >= 0.4) {
+    if (gVerboseLog && now - lastLog >= 0.4) {
         lastLog = now;
-        /* L9：删掉恒空的最后一个 %s（gVerbose ? "" : "" 是死代码） */
         DKQLog("码率回调 res=%llu bitrate=%lld cur=%llu supported=%s debug=%s gears=%s",
-               resolution, bitrate, current, DKQDesc(types), debug, gears);
+               resolution, bitrate, current, DKQNumbers(types), debug, gears);
+    }
+
+    /* v22：验证“我们选中的档位”是否就是“实际播放的码率” */
+    if (gPickSeq != gVerifiedSeq && gPickRate > 0 && bitrate > 0) {
+        gVerifiedSeq = gPickSeq;
+        long long delta = bitrate - gPickRate;
+        if (delta < 0) delta = -delta;
+        int match = (delta * 100 <= gPickRate * 20);   /* 15~20% 容差（实测 play_bitrate 会略高于 _bitrate） */
+        DKQLog("[验证] 选中 %s %lldx%lld %lldkbps → 实际 %lldkbps res=%llu %s",
+               gPickGear, gPickW, gPickH, gPickRate / 1000, bitrate / 1000,
+               resolution, match ? "✅匹配" : "⚠️不一致");
     }
 
     if (!gEngine) return;
@@ -1077,13 +1092,21 @@ static id DKQArrayWithObject(id object) {
     return ((id (*)(Class, SEL, id))objc_msgSend)(arrayClass, sel_registerName("arrayWithObject:"), object);
 }
 
-/* 分辨率优先、码率次之 */
+/* 选档规则（v22）：分辨率面积 > H.265 优先 > 码率；目标高度过滤单独记录 */
+static int DKQModelBetter(long long area, long long h265, long long rate,
+                          long long bestArea, long long bestH265, long long bestRate) {
+    if (area != bestArea) return area > bestArea;
+    if (h265 != bestH265) return h265 > bestH265;   /* 同分辨率优先 H.265（_isH265 2 > 1） */
+    return rate > bestRate;
+}
+
 static id DKQPickBestModel(id models) {
     unsigned long count = DKQCount(models);
     id best = nil;
-    long long bestScore = -1;
+    long long bestArea = -1, bestH265 = -1, bestRate = -1;
     id bestFit = nil;
-    long long bestFitScore = -1;
+    long long fitArea = -1, fitH265 = -1, fitRate = -1;
+
     for (unsigned long i = 0; i < count && i < 32; i++) {
         id model = DKQIndex(models, i);
         if (!model) continue;
@@ -1093,16 +1116,14 @@ static id DKQPickBestModel(id models) {
         long long height = DKQInt(DKQValue(addr, gKeyImageHeight));
         long long shortSide = (width > 0 && height > 0) ? (width < height ? width : height) : 0;
         long long area = (width > 0 && height > 0) ? width * height : 0;
-        long long score = area * 1000000 + (rate > 0 ? rate : 0);
-        if (score > bestScore) {
-            bestScore = score;
-            best = model;
+        long long h265 = DKQInt(DKQValue(model, gKeyIsH265));
+
+        if (DKQModelBetter(area, h265, rate, bestArea, bestH265, bestRate)) {
+            bestArea = area; bestH265 = h265; bestRate = rate; best = model;
         }
-        /* gTargetHeight > 0 时，优先在“短边 <= 目标”的候选中挑最高 */
         if (gTargetHeight > 0 && shortSide > 0 && shortSide <= gTargetHeight) {
-            if (score > bestFitScore) {
-                bestFitScore = score;
-                bestFit = model;
+            if (DKQModelBetter(area, h265, rate, fitArea, fitH265, fitRate)) {
+                fitArea = area; fitH265 = h265; fitRate = rate; bestFit = model;
             }
         }
     }
@@ -1110,7 +1131,19 @@ static id DKQPickBestModel(id models) {
     return best;
 }
 
+static void DKQRememberPick(id best) {
+    if (!best) return;
+    id addr = DKQValue(best, gKeyPlayAddr);
+    gPickRate = DKQInt(DKQValue(best, gKeyBitrate));
+    gPickW = DKQInt(DKQValue(addr, gKeyImageWidth));
+    gPickH = DKQInt(DKQValue(addr, gKeyImageHeight));
+    const char *gear = DKQDesc(DKQValue(best, gKeyGearName));
+    snprintf(gPickGear, sizeof(gPickGear), "%s", gear ? gear : "?");
+    gPickSeq++;
+}
+
 static void DKQLogPick(const char *source, id best, unsigned long candidates) {
+    DKQRememberPick(best);   /* 无论是否打印日志，都要记录本次选档用于后续验证 */
     if (gVideoModelLogBudget <= 0) return;
     gVideoModelLogBudget--;
     id addr = DKQValue(best, gKeyPlayAddr);
