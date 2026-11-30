@@ -49,11 +49,12 @@ _hdrType / _hdrBit / _videoFPS / _selectedSpeed / _videoExtra ...
 `AWEURLModel` 关键字段：`originURLList`（多 CDN 地址）、`imageWidth`、`imageHeight`、
 `URLKey`、`fileHash`。
 
-选档算法（Tweak.m `DKQPickBestModel`）：
+选档算法（Tweak.m `DKQPickBestModel`，v22）：
 
 1. 分辨率面积 `imageWidth * imageHeight` 优先；
-2. 面积相同则比 `bitrate`；
-3. 返回该 `AWEVideoBSModel`。
+2. 面积相同则优先 **H.265**（`_isH265 == 2`），降低同画质码率；
+3. 再比 `bitrate`；
+4. 若 `gTargetHeight > 0`，只在短边 ≤ 目标的候选里选，没有则回退最高档。
 
 ## 3. Hook 清单
 
@@ -170,12 +171,29 @@ make clean all
 3. 签名并安装；
 4. 打开抖音刷视频，观察 `Documents/DYGEARQ.log`。
 
-## 9. 已验证效果
+## 9. 已验证效果与验证方法
 
-- AWEVideoBSModel 梯子 5 档（如 720p 784kbps → …），播放器取到梯子中最高分辨率档
-  （示例 1080x1350 / 539kbps）；
+- AWEVideoBSModel 梯子 5~8 档（如 720p 784kbps → 2160p 8074kbps），播放器取到梯子中最高分辨率档
+  （示例 1080x1350 / 539kbps、1920x1200 / 1916kbps、2160p / 8074kbps）；
 - 主观画质提升明显，放大后细节清晰；
 - v16 / v17 / v18 连续验证无闪退。
+
+**怎么确认"真的在播高画质"**（v22 起自动打一行）：
+
+```
+[验证] 选中 ame_bvc1_vip_direct_vs_r1_adapt_lower_4_1 3840x2160 8074kbps → 实际 8074kbps res=4 ✅匹配
+```
+
+判据是三个数：
+
+| 数值 | 来源 | 含义 |
+|---|---|---|
+| `选中 … kbps` | 我们返回的 `AWEVideoBSModel._bitrate` | 目标档位码率 |
+| `实际 … kbps` | `videoBitrateDidChange:resolution:bitrate:` 回调参数 | **实际在播码率** |
+| `✅匹配` | 两者相差 ≤20% | 真的在播该档 |
+
+注意：`res=4` 是 `TTVideoEngine` 枚举，不是分辨率；判断 2K/4K 只看码率是否对得上。
+历史日志中的实证：`码率回调 bitrate=8074988` 与选中档 `rate=8074988` 完全一致。
 
 ## 10. 已知限制
 
