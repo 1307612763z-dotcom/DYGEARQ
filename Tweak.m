@@ -159,7 +159,7 @@ __attribute__((objc_root_class))
 /* ---------------- 全局状态 ---------------- */
 static int gInited;
 static int gEnabled = 1;
-static int gEngine = 1;
+static int gEngine = 0;   /* v21：默认关闭引擎层切档（getter 已保证画质；conf 里 engine=1 可开） */
 static int gRewrite = 0;   /* 0 = 只诊断；本版已删除全部写回路径，此开关仅在启动日志里自证为 0 */
 static int gRewriteModels = 1;   /* v16：getter 接管（只读，不写模型） */
 static int gVerboseLog = 0;      /* v18：0=只留关键日志；1=完整诊断 */
@@ -489,6 +489,21 @@ static const char *DKQDesc(id object) {
     } @catch (id exception) {
         return "(desc-exception)";
     }
+}
+
+/* 把数值数组打成 "(3,2)" 形式；DKQDesc 出于安全只输出类名，这里专门给 supported/switchable 用 */
+static const char *DKQNumbers(id array) {
+    static __thread char buffer[256];
+    unsigned long count = DKQCount(array);
+    size_t used = (size_t)snprintf(buffer, sizeof(buffer), "(");
+    for (unsigned long i = 0; i < count && i < 12; i++) {
+        int n = snprintf(buffer + used, sizeof(buffer) - used, "%s%lld",
+                         i ? "," : "", DKQInt(DKQIndex(array, i)));
+        if (n < 0 || (size_t)n >= sizeof(buffer) - used) { used = sizeof(buffer) - 1; break; }
+        used += (size_t)n;
+    }
+    if (used < sizeof(buffer) - 1) snprintf(buffer + used, sizeof(buffer) - used, ")");
+    return buffer;
 }
 
 static const char *DKQClass(id object) {
@@ -866,7 +881,7 @@ static void DKQNotePlayback(id vc, unsigned long long resolution, long long bitr
     }
 
     DKQLog("请求切档 → %llu（res=%llu cur=%llu，supported=%s）",
-           maximum, resolution, current, DKQDesc(types));
+           maximum, resolution, current, DKQNumbers(types));
 
     @try {
         int canPlayer = [vc respondsToSelector:@selector(setPlayerResolution:completion:)];
