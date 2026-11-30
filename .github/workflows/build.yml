@@ -1,0 +1,41 @@
+﻿name: build DYGEARQ dylib
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install ldid
+        run: brew install ldid || true
+
+      - name: Setup Theos
+        run: |
+          set -euo pipefail
+          git clone --recursive --depth 1 https://github.com/theos/theos.git "$RUNNER_TEMP/theos"
+          rm -rf "$RUNNER_TEMP/theos/sdks"
+          git clone --depth 1 https://github.com/theos/sdks.git "$RUNNER_TEMP/theos/sdks"
+          echo "THEOS=$RUNNER_TEMP/theos" >> "$GITHUB_ENV"
+          echo "$RUNNER_TEMP/theos/bin" >> "$GITHUB_PATH"
+
+      - name: Build
+        run: make clean all
+
+      - name: Collect
+        run: |
+          set -euo pipefail
+          find .theos -name 'DYGEARQ.dylib' -print
+          mkdir -p out
+          cp "$(find .theos -name 'DYGEARQ.dylib' | head -n 1)" out/DYGEARQ.dylib
+          shasum -a 256 out/DYGEARQ.dylib
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DYGEARQ-dylib
+          path: out/DYGEARQ.dylib
+          if-no-files-found: error
