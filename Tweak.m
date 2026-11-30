@@ -165,7 +165,7 @@ static int gRewriteModels = 1;   /* v16：getter 接管（只读，不写模型�
 static int gVerboseLog = 0;      /* v18：0=只留关键日志；1=完整诊断 */
 /* 目标分辨率上限（短边像素）。0 = 不限制，始终取梯子里最高档。
    想锁定 1080p 就改成 1080，锁定 1440p 就改成 1440；编译期生效。 */
-static const long long gTargetHeight = 0;
+static long long gTargetHeight = 0;   /* 允许被 DYGEARQ.conf 的 target_height 覆盖 */
 static int gLog = 1;
 static int gVerbose;
 static int gMode;                  /* 0=auto，否则为目标短边像素 */
@@ -223,10 +223,39 @@ static void (^gDKQNoopCompletion)(void) = ^{};
 #endif
 
 /* ---------------- 配置 ---------------- */
+static int gConfTemplateTried = 0;
+
+/* 首次运行写一份模板：用户即使无法直接编辑，也能看到有哪些键、
+   或下载下来改完再通过有写入能力的工具放回 Documents。 */
+static void DKQWriteConfigTemplate(void) {
+    if (!gConfPath[0] || gConfTemplateTried) return;
+    gConfTemplateTried = 1;
+    void *wf = fopen(gConfPath, "r");
+    if (wf) { fclose(wf); return; }   /* 已存在则不覆盖 */
+    wf = fopen(gConfPath, "w");
+    if (!wf) return;
+    fprintf(wf,
+        "# DYGEARQ config (auto-generated template, edit then save)\n"
+        "# 说明：本文件热加载，保存后约 0.5~1 秒生效（需先能让 App 读到它）\n"
+        "# enabled: 1=开启 0=关闭（关闭后所有 getter 接管立即失效）\n"
+        "enabled=1\n"
+        "# target_height: 目标分辨率短边上限；0=始终最高档；可写 720/1080/1440\n"
+        "target_height=0\n"
+        "# verbose: 1=完整诊断日志（含每档明细），0=只留关键日志\n"
+        "verbose=0\n"
+        "# log: 1=写日志 0=不写\n"
+        "log=1\n");
+    fclose(wf);
+}
+
 static void DKQLoadConfig(void) {
     if (!gConfPath[0]) return;
     void *fp = fopen(gConfPath, "r");
-    if (!fp) return;
+    if (!fp) {
+        DKQWriteConfigTemplate();
+        fp = fopen(gConfPath, "r");
+        if (!fp) return;
+    }
 
     char line[512];
     while (fgets(line, sizeof(line), fp)) {
@@ -250,7 +279,11 @@ static void DKQLoadConfig(void) {
         if (!strcmp(key, "enabled")) gEnabled = atoi(value) != 0;
         else if (!strcmp(key, "engine")) gEngine = atoi(value) != 0;
         else if (!strcmp(key, "log")) gLog = atoi(value) != 0;
-        else if (!strcmp(key, "verbose")) gVerbose = atoi(value) != 0;
+        else if (!strcmp(key, "verbose")) { gVerbose = atoi(value) != 0; gVerboseLog = atoi(value) != 0; }
+        else if (!strcmp(key, "target_height")) {
+            long long v = atoll(value);
+            gTargetHeight = (v > 0 && v <= 100000) ? v : 0;
+        }
         else if (!strcmp(key, "mode")) {
             if (!strcmp(value, "auto")) gMode = 0;
             else gMode = atoi(value);
