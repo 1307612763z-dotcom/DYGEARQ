@@ -1247,8 +1247,153 @@ static id DKQHookPlayBSModel(id self, SEL _cmd) {
     return original;
 }
 
+/* ---------------- v23：下载 / 封面路径只读诊断 ---------------- */
+/* 目的：本地下载出来的视频/图片很糊，需要确认 DYYY 下载器读的是哪个 getter。
+   这里全部只读：调用原实现、记日志、原样返回，不改变任何行为。 */
+static IMP gOrigDownloadURLGetter;
+static IMP gOrigPlayLowBitURLGetter;
+static IMP gOrigCoverURLGetter;
+static IMP gOrigOriginCoverGetter;
+static IMP gOrigBSPlayAddrGetter;
+static IMP gOrigH264URLGetter;
+static IMP gOrigMediumCoverGetter;
+static IMP gOrigThumbCoverGetter;
+static int gDlBudget[8] = {3, 3, 3, 3, 3, 3, 3, 3};
+static int gGetterHookLogged = 0;
+
+/* v24：下载 / 封面路径也接管到最高档（只改返回值，不写模型） */
+static id DKQBestPlayAddr(id self) {
+    if (!gEnabled || !gRewriteModels) return nil;
+    id manual = DKQValue(self, gKeyManualBitrateModels);
+    if (DKQCount(manual) < 2) return nil;
+    id best = DKQPickBestModel(manual);
+    return best ? DKQValue(best, gKeyPlayAddr) : nil;
+}
+
+static void DKQDiagPick(const char *name, int slot, id value) {
+    if (slot < 0 || slot > 7 || gDlBudget[slot] <= 0) return;
+    gDlBudget[slot]--;
+    DKQLog("[dl] %s -> %s urlKey=%s %lldx%lld", name, DKQDesc(value),
+           DKQDesc(DKQValue(value, DKQKey("URLKey"))),
+           DKQInt(DKQValue(value, gKeyImageWidth)),
+           DKQInt(DKQValue(value, gKeyImageHeight)));
+}
+
+static id DKQHookDownloadURL(id self, SEL _cmd) {
+    id original = gOrigDownloadURLGetter ? ((id (*)(id, SEL))gOrigDownloadURLGetter)(self, _cmd) : nil;
+    id best = DKQBestPlayAddr(self);
+    if (best) {
+        DKQDiagPick("downloadURL(替换最高档)", 0, best);
+        return best;
+    }
+    DKQDiagPick("downloadURL", 0, original);
+    return original;
+}
+
+static id DKQHookPlayLowBitURL(id self, SEL _cmd) {
+    id original = gOrigPlayLowBitURLGetter ? ((id (*)(id, SEL))gOrigPlayLowBitURLGetter)(self, _cmd) : nil;
+    id best = DKQBestPlayAddr(self);
+    if (best) {
+        DKQDiagPick("playLowBitURL(替换最高档)", 1, best);
+        return best;
+    }
+    DKQDiagPick("playLowBitURL", 1, original);
+    return original;
+}
+
+static id DKQHookCoverURL(id self, SEL _cmd) {
+    id original = gOrigCoverURLGetter ? ((id (*)(id, SEL))gOrigCoverURLGetter)(self, _cmd) : nil;
+    /* 封面：优先返回原图 originCover（更高分辨率） */
+    id high = gOrigOriginCoverGetter ? ((id (*)(id, SEL))gOrigOriginCoverGetter)(self, _cmd) : nil;
+    if (high) {
+        DKQDiagPick("coverURL(替换原图)", 2, high);
+        return high;
+    }
+    DKQDiagPick("coverURL", 2, original);
+    return original;
+}
+
+static id DKQHookOriginCover(id self, SEL _cmd) {
+    if (!gOrigOriginCoverGetter) return nil;
+    id value = ((id (*)(id, SEL))gOrigOriginCoverGetter)(self, _cmd);
+    DKQDiagPick("originCover", 3, value);
+    return value;
+}
+
+static id DKQHookBSPlayAddr(id self, SEL _cmd) {
+    if (!gOrigBSPlayAddrGetter) return nil;
+    id value = ((id (*)(id, SEL))gOrigBSPlayAddrGetter)(self, _cmd);
+    DKQDiagPick("BS.playAddr", 4, value);
+    return value;
+}
+
+/* v25：DYYY 保存视频读的是 h264URL（H.264 兜底低档），这里替换成梯子里最高的 H.264 档 */
+static id DKQPickBestH264(id models) {
+    unsigned long count = DKQCount(models);
+    id best = nil;
+    long long bestArea = -1, bestRate = -1;
+    for (unsigned long i = 0; i < count && i < 32; i++) {
+        id model = DKQIndex(models, i);
+        if (!model) continue;
+        if (DKQInt(DKQValue(model, gKeyIsH265)) != 1) continue;   /* 只看 H.264（_isH265==1） */
+        id addr = DKQValue(model, gKeyPlayAddr);
+        long long width = DKQInt(DKQValue(addr, gKeyImageWidth));
+        long long height = DKQInt(DKQValue(addr, gKeyImageHeight));
+        long long area = (width > 0 && height > 0) ? width * height : 0;
+        long long rate = DKQInt(DKQValue(model, gKeyBitrate));
+        if (area > bestArea || (area == bestArea && rate > bestRate)) {
+            bestArea = area;
+            bestRate = rate;
+            best = model;
+        }
+    }
+    return best;
+}
+
+static id DKQHookH264URL(id self, SEL _cmd) {
+    id original = gOrigH264URLGetter ? ((id (*)(id, SEL))gOrigH264URLGetter)(self, _cmd) : nil;
+    if (gEnabled && gRewriteModels) {
+        id manual = DKQValue(self, gKeyManualBitrateModels);
+        if (DKQCount(manual) >= 2) {
+            id best = DKQPickBestH264(manual);
+            if (!best) best = DKQPickBestModel(manual);   /* 没有 H.264 档就退回最高档 */
+            id addr = best ? DKQValue(best, gKeyPlayAddr) : nil;
+            if (addr) {
+                DKQDiagPick("h264URL(替换最高)", 5, addr);
+                return addr;
+            }
+        }
+    }
+    DKQDiagPick("h264URL", 5, original);
+    return original;
+}
+
+/* v25：信息流封面/保存图片可能读 mediumCover/thumbCover，统一换成原图 originCover */
+static id DKQHookMediumCover(id self, SEL _cmd) {
+    id original = gOrigMediumCoverGetter ? ((id (*)(id, SEL))gOrigMediumCoverGetter)(self, _cmd) : nil;
+    id high = gOrigOriginCoverGetter ? ((id (*)(id, SEL))gOrigOriginCoverGetter)(self, _cmd) : nil;
+    if (high) {
+        DKQDiagPick("mediumCover(替换原图)", 6, high);
+        return high;
+    }
+    DKQDiagPick("mediumCover", 6, original);
+    return original;
+}
+
+static id DKQHookThumbCover(id self, SEL _cmd) {
+    id original = gOrigThumbCoverGetter ? ((id (*)(id, SEL))gOrigThumbCoverGetter)(self, _cmd) : nil;
+    id high = gOrigOriginCoverGetter ? ((id (*)(id, SEL))gOrigOriginCoverGetter)(self, _cmd) : nil;
+    if (high) {
+        DKQDiagPick("thumbCover(替换原图)", 7, high);
+        return high;
+    }
+    DKQDiagPick("thumbCover", 7, original);
+    return original;
+}
+
 static void DKQInstallVideoModelHooks(void) {
-    if (gOrigBitrateModelsGetter && gOrigPlayURLGetter) return;   /* 已装好，别每 500ms 重复 */
+    if (gOrigBitrateModelsGetter && gOrigPlayURLGetter &&
+        gOrigDownloadURLGetter && gOrigBSPlayAddrGetter) return;   /* 已装好 */
     Class videoClass = objc_getClass("AWEVideoModel");
     if (!videoClass) {
         DKQLog("AWEVideoModel 不存在，跳过 getter hook");
@@ -1266,9 +1411,39 @@ static void DKQInstallVideoModelHooks(void) {
         DKQHookOwn(videoClass, "playBSModel", (IMP)DKQHookPlayBSModel, &gOrigPlayBSModelGetter);
         if (!gOrigPlayBSModelGetter) DKQSkipInherited(videoClass, "playBSModel", 0);
     }
-    DKQLogOnce("getter hook: bitrateModels=%d playURL=%d playBSModel=%d",
+    if (!gOrigDownloadURLGetter) {
+        DKQHookOwn(videoClass, "downloadURL", (IMP)DKQHookDownloadURL, &gOrigDownloadURLGetter);
+    }
+    if (!gOrigPlayLowBitURLGetter) {
+        DKQHookOwn(videoClass, "playLowBitURL", (IMP)DKQHookPlayLowBitURL, &gOrigPlayLowBitURLGetter);
+    }
+    if (!gOrigCoverURLGetter) {
+        DKQHookOwn(videoClass, "coverURL", (IMP)DKQHookCoverURL, &gOrigCoverURLGetter);
+    }
+    if (!gOrigOriginCoverGetter) {
+        DKQHookOwn(videoClass, "originCover", (IMP)DKQHookOriginCover, &gOrigOriginCoverGetter);
+    }
+    if (!gOrigH264URLGetter) {
+        DKQHookOwn(videoClass, "h264URL", (IMP)DKQHookH264URL, &gOrigH264URLGetter);
+    }
+    if (!gOrigMediumCoverGetter) {
+        DKQHookOwn(videoClass, "mediumCover", (IMP)DKQHookMediumCover, &gOrigMediumCoverGetter);
+    }
+    if (!gOrigThumbCoverGetter) {
+        DKQHookOwn(videoClass, "thumbCover", (IMP)DKQHookThumbCover, &gOrigThumbCoverGetter);
+    }
+    Class bsClass = objc_getClass("AWEVideoBSModel");
+    if (bsClass && !gOrigBSPlayAddrGetter) {
+        DKQHookOwn(bsClass, "playAddr", (IMP)DKQHookBSPlayAddr, &gOrigBSPlayAddrGetter);
+    }
+    DKQLogOnce(&gGetterHookLogged,
+               "getter hook: bitrateModels=%d playURL=%d playBSModel=%d dl=%d low=%d cover=%d origin=%d h264=%d med=%d thumb=%d bs=%d targetH=%lld",
                gOrigBitrateModelsGetter ? 1 : 0, gOrigPlayURLGetter ? 1 : 0,
-               gOrigPlayBSModelGetter ? 1 : 0, gTargetHeight);
+               gOrigPlayBSModelGetter ? 1 : 0, gOrigDownloadURLGetter ? 1 : 0,
+               gOrigPlayLowBitURLGetter ? 1 : 0, gOrigCoverURLGetter ? 1 : 0,
+               gOrigOriginCoverGetter ? 1 : 0, gOrigH264URLGetter ? 1 : 0,
+               gOrigMediumCoverGetter ? 1 : 0, gOrigThumbCoverGetter ? 1 : 0,
+               gOrigBSPlayAddrGetter ? 1 : 0, gTargetHeight);
 }
 
 static void DKQInstallHooks(void) {
