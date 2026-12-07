@@ -1501,8 +1501,16 @@ static void DKQLogURLStringList(const char *tag, id list) {
         NSString *text = DKQText(DKQIndex(list, i));
         const char *utf8 = text ? [text UTF8String] : NULL;
         if (!utf8) continue;
-        size_t len = strlen(utf8);
-        DKQLog("[img]   %s[%lu] len=%zu tail=%s", tag, i, len, utf8 + (len > 100 ? len - 100 : 0));
+        /* 只打印 "路径"（https:// 之后到 ? 之前），截断 150 字符，够看出 tplv/尺寸参数 */
+        const char *path = utf8;
+        if (strncmp(path, "https://", 8) == 0 || strncmp(path, "http://", 7) == 0) {
+            path = strstr(path, "://") + 3;
+        }
+        char buffer[168];
+        size_t n = 0;
+        while (path[n] && path[n] != '?' && n < sizeof(buffer) - 1) { buffer[n] = path[n]; n++; }
+        buffer[n] = 0;
+        DKQLog("[img]   %s[%lu] path=%s", tag, i, buffer);
     }
 }
 
@@ -1510,7 +1518,13 @@ static id DKQHookImgURLList(id self, SEL _cmd) {
     id value = gOrigImgURLListGetter ? ((id (*)(id, SEL))gOrigImgURLListGetter)(self, _cmd) : nil;
     if (gImgDiagBudget > 0) {
         gImgDiagBudget--;
+        DKQLog("[img] 尺寸=%lldx%lld 序号=%lld",
+               DKQInt(DKQValue(self, DKQKey("width"))),
+               DKQInt(DKQValue(self, DKQKey("height"))),
+               DKQInt(DKQValue(self, DKQKey("index"))));
         DKQLogURLStringList("urlList", value);
+        id wmFree = DKQValue(self, DKQKey("watermarkFreeUrlList"));
+        if (wmFree) DKQLogURLStringList("watermarkFree", wmFree);
         DKQDumpIvars(self, "albumImage");
     }
     return value;
