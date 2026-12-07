@@ -1131,6 +1131,8 @@ static id DKQPickBestModel(id models) {
     return best;
 }
 
+static void DKQCacheBest(id best);   /* 定义在 v26 辅助区 */
+
 static void DKQRememberPick(id best) {
     if (!best) return;
     id addr = DKQValue(best, gKeyPlayAddr);
@@ -1140,6 +1142,7 @@ static void DKQRememberPick(id best) {
     const char *gear = DKQDesc(DKQValue(best, gKeyGearName));
     snprintf(gPickGear, sizeof(gPickGear), "%s", gear ? gear : "?");
     gPickSeq++;
+    DKQCacheBest(best);
 }
 
 static void DKQLogPick(const char *source, id best, unsigned long candidates) {
@@ -1259,6 +1262,95 @@ static IMP gOrigH264URLGetter;
 static IMP gOrigMediumCoverGetter;
 static IMP gOrigThumbCoverGetter;
 static int gDlBudget[8] = {3, 3, 3, 3, 3, 3, 3, 3};
+
+/* ---------------- v26：按 vid 缓存"见过的最好档" ----------------
+   原因：下载时 DYYY 拿到的 AWEVideoModel 实例梯子可能比播放时短（日志里 manual=2 vs 4），
+   按 vid 记住播放阶段见过的最好档，下载 getter 直接命中缓存。 */
+#define DKQ_VID_CACHE 24
+typedef struct {
+    char vid[64];
+    id addr;
+} DKQVidEntry;
+static DKQVidEntry gVidCache[DKQ_VID_CACHE];
+static int gVidCacheCount = 0;
+
+static const char *DKQVidOfAddress(id addr) {
+    if (!addr) return NULL;
+    NSString *text = DKQText(DKQValue(addr, DKQKey("URI")));
+    return text ? [text UTF8String] : NULL;
+}
+
+static long long DKQAreaOfAddress(id addr) {
+    if (!addr) return 0;
+    long long w = DKQInt(DKQValue(addr, gKeyImageWidth));
+    long long h = DKQInt(DKQValue(addr, gKeyImageHeight));
+    return (w > 0 && h > 0) ? w * h : 0;
+}
+
+static void DKQCacheBest(id best) {
+    if (!best) return;
+    id addr = DKQValue(best, gKeyPlayAddr);
+    const char *vid = DKQVidOfAddress(addr);
+    if (!vid || !vid[0]) return;
+    long long area = DKQAreaOfAddress(addr);
+    for (int i = 0; i < gVidCacheCount; i++) {
+        if (strcmp(gVidCache[i].vid, vid) == 0) {
+            if (area > DKQAreaOfAddress(gVidCache[i].addr)) {
+                ((id (*)(id, SEL))objc_msgSend)(addr, sel_registerName("retain"));
+                gVidCache[i].addr = addr;
+            }
+            return;
+        }
+    }
+    if (gVidCacheCount < DKQ_VID_CACHE) {
+        snprintf(gVidCache[gVidCacheCount].vid, sizeof(gVidCache[0].vid), "%s", vid);
+        ((id (*)(id, SEL))objc_msgSend)(addr, sel_registerName("retain"));
+        gVidCache[gVidCacheCount].addr = addr;
+        gVidCacheCount++;
+    }
+}
+
+static id DKQCacheLookup(id self) {
+    if (!self) return nil;
+    id addr = nil;
+    if (gOrigPlayURLGetter) {
+        addr = ((id (*)(id, SEL))gOrigPlayURLGetter)(self, sel_registerName("playURL"));
+    }
+    if (!addr) {
+        id models = gOrigBitrateModelsGetter
+            ? ((id (*)(id, SEL))gOrigBitrateModelsGetter)(self, sel_registerName("bitrateModels")) : nil;
+        id first = DKQIndex(models, 0);
+        addr = first ? DKQValue(first, gKeyPlayAddr) : nil;
+    }
+    const char *vid = DKQVidOfAddress(addr);
+    if (!vid || !vid[0]) return nil;
+    for (int i = 0; i < gVidCacheCount; i++) {
+        if (strcmp(gVidCache[i].vid, vid) == 0) return gVidCache[i].addr;
+    }
+    return nil;
+}
+
+static id DKQBestCover(id self) {
+    if (!self) return nil;
+    id candidates[5] = {nil, nil, nil, nil, nil};
+    if (gOrigOriginCoverGetter) candidates[0] = ((id (*)(id, SEL))gOrigOriginCoverGetter)(self, sel_registerName("originCover"));
+    if (gOrigCoverURLGetter) candidates[1] = ((id (*)(id, SEL))gOrigCoverURLGetter)(self, sel_registerName("coverURL"));
+    if (gOrigMediumCoverGetter) candidates[2] = ((id (*)(id, SEL))gOrigMediumCoverGetter)(self, sel_registerName("mediumCover"));
+    if (gOrigThumbCoverGetter) candidates[3] = ((id (*)(id, SEL))gOrigThumbCoverGetter)(self, sel_registerName("thumbCover"));
+    candidates[4] = DKQValue(self, DKQKey("universalCoverUltimate"));
+    id best = nil;
+    long long bestArea = -1;
+    for (int i = 0; i < 5; i++) {
+        if (!candidates[i]) continue;
+        long long area = DKQAreaOfAddress(candidates[i]);
+        if (area > bestArea) {
+            bestArea = area;
+            best = candidates[i];
+        }
+    }
+    return best;
+}
+
 static int gGetterHookLogged = 0;
 
 /* v24：下载 / 封面路径也接管到最高档（只改返回值，不写模型） */
@@ -1281,6 +1373,11 @@ static void DKQDiagPick(const char *name, int slot, id value) {
 
 static id DKQHookDownloadURL(id self, SEL _cmd) {
     id original = gOrigDownloadURLGetter ? ((id (*)(id, SEL))gOrigDownloadURLGetter)(self, _cmd) : nil;
+    id cached = DKQCacheLookup(self);
+    if (cached) {
+        DKQDiagPick("downloadURL(缓存最高档)", 0, cached);
+        return cached;
+    }
     id best = DKQBestPlayAddr(self);
     if (best) {
         DKQDiagPick("downloadURL(替换最高档)", 0, best);
@@ -1292,6 +1389,11 @@ static id DKQHookDownloadURL(id self, SEL _cmd) {
 
 static id DKQHookPlayLowBitURL(id self, SEL _cmd) {
     id original = gOrigPlayLowBitURLGetter ? ((id (*)(id, SEL))gOrigPlayLowBitURLGetter)(self, _cmd) : nil;
+    id cached = DKQCacheLookup(self);
+    if (cached) {
+        DKQDiagPick("playLowBitURL(缓存最高档)", 1, cached);
+        return cached;
+    }
     id best = DKQBestPlayAddr(self);
     if (best) {
         DKQDiagPick("playLowBitURL(替换最高档)", 1, best);
@@ -1304,7 +1406,7 @@ static id DKQHookPlayLowBitURL(id self, SEL _cmd) {
 static id DKQHookCoverURL(id self, SEL _cmd) {
     id original = gOrigCoverURLGetter ? ((id (*)(id, SEL))gOrigCoverURLGetter)(self, _cmd) : nil;
     /* 封面：优先返回原图 originCover（更高分辨率） */
-    id high = gOrigOriginCoverGetter ? ((id (*)(id, SEL))gOrigOriginCoverGetter)(self, _cmd) : nil;
+    id high = DKQBestCover(self);
     if (high) {
         DKQDiagPick("coverURL(替换原图)", 2, high);
         return high;
@@ -1352,11 +1454,16 @@ static id DKQPickBestH264(id models) {
 
 static id DKQHookH264URL(id self, SEL _cmd) {
     id original = gOrigH264URLGetter ? ((id (*)(id, SEL))gOrigH264URLGetter)(self, _cmd) : nil;
+    id cached = DKQCacheLookup(self);
+    if (cached) {
+        DKQDiagPick("h264URL(缓存最高档)", 5, cached);
+        return cached;
+    }
     if (gEnabled && gRewriteModels) {
         id manual = DKQValue(self, gKeyManualBitrateModels);
         if (DKQCount(manual) >= 2) {
-            id best = DKQPickBestH264(manual);
-            if (!best) best = DKQPickBestModel(manual);   /* 没有 H.264 档就退回最高档 */
+            /* 不再限定 _isH265：iOS 相册能播 HEVC，限定反而把 1080p 档排除成 720p */
+            id best = DKQPickBestModel(manual);
             id addr = best ? DKQValue(best, gKeyPlayAddr) : nil;
             if (addr) {
                 DKQDiagPick("h264URL(替换最高)", 5, addr);
@@ -1371,7 +1478,7 @@ static id DKQHookH264URL(id self, SEL _cmd) {
 /* v25：信息流封面/保存图片可能读 mediumCover/thumbCover，统一换成原图 originCover */
 static id DKQHookMediumCover(id self, SEL _cmd) {
     id original = gOrigMediumCoverGetter ? ((id (*)(id, SEL))gOrigMediumCoverGetter)(self, _cmd) : nil;
-    id high = gOrigOriginCoverGetter ? ((id (*)(id, SEL))gOrigOriginCoverGetter)(self, _cmd) : nil;
+    id high = DKQBestCover(self);
     if (high) {
         DKQDiagPick("mediumCover(替换原图)", 6, high);
         return high;
@@ -1382,7 +1489,7 @@ static id DKQHookMediumCover(id self, SEL _cmd) {
 
 static id DKQHookThumbCover(id self, SEL _cmd) {
     id original = gOrigThumbCoverGetter ? ((id (*)(id, SEL))gOrigThumbCoverGetter)(self, _cmd) : nil;
-    id high = gOrigOriginCoverGetter ? ((id (*)(id, SEL))gOrigOriginCoverGetter)(self, _cmd) : nil;
+    id high = DKQBestCover(self);
     if (high) {
         DKQDiagPick("thumbCover(替换原图)", 7, high);
         return high;
