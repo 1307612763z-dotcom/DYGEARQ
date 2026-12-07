@@ -1406,11 +1406,7 @@ static id DKQHookPlayLowBitURL(id self, SEL _cmd) {
 static id DKQHookCoverURL(id self, SEL _cmd) {
     id original = gOrigCoverURLGetter ? ((id (*)(id, SEL))gOrigCoverURLGetter)(self, _cmd) : nil;
     /* 封面：优先返回原图 originCover（更高分辨率） */
-    id high = DKQBestCover(self);
-    if (high) {
-        DKQDiagPick("coverURL(替换原图)", 2, high);
-        return high;
-    }
+    DKQDiagPick("coverURL", 2, original);   /* v27：封面不再替换（用户不下载封面，避免信息流加载原图） */
     DKQDiagPick("coverURL", 2, original);
     return original;
 }
@@ -1478,24 +1474,84 @@ static id DKQHookH264URL(id self, SEL _cmd) {
 /* v25：信息流封面/保存图片可能读 mediumCover/thumbCover，统一换成原图 originCover */
 static id DKQHookMediumCover(id self, SEL _cmd) {
     id original = gOrigMediumCoverGetter ? ((id (*)(id, SEL))gOrigMediumCoverGetter)(self, _cmd) : nil;
-    id high = DKQBestCover(self);
-    if (high) {
-        DKQDiagPick("mediumCover(替换原图)", 6, high);
-        return high;
-    }
+    DKQDiagPick("mediumCover", 6, original);   /* v27：封面不再替换（用户不下载封面，避免信息流加载原图） */
     DKQDiagPick("mediumCover", 6, original);
     return original;
 }
 
 static id DKQHookThumbCover(id self, SEL _cmd) {
     id original = gOrigThumbCoverGetter ? ((id (*)(id, SEL))gOrigThumbCoverGetter)(self, _cmd) : nil;
-    id high = DKQBestCover(self);
-    if (high) {
-        DKQDiagPick("thumbCover(替换原图)", 7, high);
-        return high;
-    }
+    DKQDiagPick("thumbCover", 7, original);   /* v27：封面不再替换（用户不下载封面，避免信息流加载原图） */
     DKQDiagPick("thumbCover", 7, original);
     return original;
+}
+
+/* ---------------- v27：图集图片诊断 ----------------
+   DYYY 保存图集读 AWEImageAlbumImageModel.urlList（取第一个非 .image 后缀的 URL），
+   没有任何清晰度选择。这里 dump 真实 ivar 并打印 urlList 内容，确认是否有原图候选。 */
+static IMP gOrigImgURLListGetter;
+static IMP gOrigImgOriginURLListGetter;
+static IMP gOrigImgDownloadURLListGetter;
+static int gImgDiagBudget = 6;
+
+static void DKQLogURLStringList(const char *tag, id list) {
+    unsigned long count = DKQCount(list);
+    DKQLog("[img] %s count=%lu", tag, count);
+    for (unsigned long i = 0; i < count && i < 4; i++) {
+        NSString *text = DKQText(DKQIndex(list, i));
+        const char *utf8 = text ? [text UTF8String] : NULL;
+        if (!utf8) continue;
+        size_t len = strlen(utf8);
+        DKQLog("[img]   %s[%lu] len=%zu tail=%s", tag, i, len, utf8 + (len > 100 ? len - 100 : 0));
+    }
+}
+
+static id DKQHookImgURLList(id self, SEL _cmd) {
+    id value = gOrigImgURLListGetter ? ((id (*)(id, SEL))gOrigImgURLListGetter)(self, _cmd) : nil;
+    if (gImgDiagBudget > 0) {
+        gImgDiagBudget--;
+        DKQLogURLStringList("urlList", value);
+        DKQDumpIvars(self, "albumImage");
+    }
+    return value;
+}
+
+static id DKQHookImgOriginURLList(id self, SEL _cmd) {
+    id value = gOrigImgOriginURLListGetter ? ((id (*)(id, SEL))gOrigImgOriginURLListGetter)(self, _cmd) : nil;
+    if (gImgDiagBudget > 0) {
+        gImgDiagBudget--;
+        DKQLogURLStringList("originURLList", value);
+    }
+    return value;
+}
+
+static id DKQHookImgDownloadURLList(id self, SEL _cmd) {
+    id value = gOrigImgDownloadURLListGetter ? ((id (*)(id, SEL))gOrigImgDownloadURLListGetter)(self, _cmd) : nil;
+    if (gImgDiagBudget > 0) {
+        gImgDiagBudget--;
+        DKQLogURLStringList("downloadURLList", value);
+    }
+    return value;
+}
+
+static void DKQInstallImageModelHooks(void) {
+    Class imgCls = objc_getClass("AWEImageAlbumImageModel");
+    if (!imgCls) {
+        DKQLogOnce(&gGetterHookLogged, "AWEImageAlbumImageModel 不存在，跳过图集诊断");
+        return;
+    }
+    if (!gOrigImgURLListGetter) {
+        DKQHookOwn(imgCls, "urlList", (IMP)DKQHookImgURLList, &gOrigImgURLListGetter);
+    }
+    if (!gOrigImgOriginURLListGetter) {
+        DKQHookOwn(imgCls, "originURLList", (IMP)DKQHookImgOriginURLList, &gOrigImgOriginURLListGetter);
+    }
+    if (!gOrigImgDownloadURLListGetter) {
+        DKQHookOwn(imgCls, "downloadURLList", (IMP)DKQHookImgDownloadURLList, &gOrigImgDownloadURLListGetter);
+    }
+    DKQLog("图集诊断 hook: urlList=%d origin=%d download=%d",
+           gOrigImgURLListGetter ? 1 : 0, gOrigImgOriginURLListGetter ? 1 : 0,
+           gOrigImgDownloadURLListGetter ? 1 : 0);
 }
 
 static void DKQInstallVideoModelHooks(void) {
@@ -1625,6 +1681,7 @@ static void DKQInstallHooks(void) {
     }
 
     DKQInstallVideoModelHooks();   /* v16：放在 gKey* 初始化之后 */
+    DKQInstallImageModelHooks();   /* v27：图集图片诊断 */
 }
 
 /* ---------------- 线程 ---------------- */
