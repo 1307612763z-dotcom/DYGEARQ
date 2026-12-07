@@ -66,6 +66,9 @@ _hdrType / _hdrBit / _videoFPS / _selectedSpeed / _videoExtra ...
 | `AWEVideoModel` | `bitrateModels` | 返回梯子最高档（单元素数组） |
 | `AWEVideoModel` | `playURL` | 返回最高档的 `playAddr` |
 | `AWEVideoModel` | `playBSModel` | 返回最高档 `AWEVideoBSModel` |
+| `AWEVideoModel` | `downloadURL` / `h264URL` / `playLowBitURL` | 下载路径 → 按 vid 缓存的最高档（v24~v26） |
+| `AWEVideoBSModel` | `playAddr` | 只读诊断 |
+| `AWEImageAlbumImageModel` | `urlList` | 图集原图优先 + 非 `.image` 优先（v29~v30） |
 | `AWEPlayVideoViewController` | `setModel:` / `_bitrateRawDataWithVideoModel:` | 只读诊断 |
 | `AWEDPlayerViewController_Merge` | `setModel:` / `updateWithPlayerModel:` / `play` | 只读诊断 |
 
@@ -138,6 +141,53 @@ log=1
 设为 1 会走 `setPlayerResolution:` 让 App 自己切档，属实验性路径（历史闪退高发区，
 日志里表现为 `请求切档 → N`），非必要不建议开启。
 
+### 5.4 图集图片（保存图片路径，v27~v30）
+
+图集（图文作品）的每张图片挂在 `AWEImageAlbumImageModel` 上，实测 27 个 ivar，关键字段：
+
+| ivar | 含义 |
+|---|---|
+| `_width` / `_height` | **原图宽高**（服务端给出的上限） |
+| `_urlList` | 显示/保存用 URL 列表（DYYY 读这个） |
+| `_downloadURLList` | 下载直链（`biz_tag=aweme_images`，无 x-signature） |
+| `_watermarkFreeUrlList` | 无水印 URL 列表 |
+| `_compressedUrlListModel` | 压缩版本模型 |
+
+同一张图在 `_urlList` 里通常有三种形态（实测）：
+
+```
+# 1) 缩放版（如 1290x2796），DYYY 原来命中的就是它 → 保存出来糊
+.../tos-cn-i-xxx/_offtrans__1290x2796_<hash>
+
+# 2) 原图（W:H 与 _width/_height 一致，q80）
+.../ogE9...~tplv-dy-aweme-images-ds-rs-v1:1920:4162:q80.jpeg
+
+# 3) 下载/无水印直链（biz_tag=aweme_images）
+.../tos-cn-i-xxx?biz_tag=aweme_images&se=false&sc=image&l=...
+```
+
+DYYY 的保存逻辑是「遍历 `urlList`，取第一个路径后缀不是 `.image` 的 URL」——
+它**不看分辨率**，所以会命中第 1 种缩放版；若候选全是 `.image`（动图容器格式），
+则报「没有找到合适格式的图片」。
+
+插件在 `AWEImageAlbumImageModel -urlList` 里做三件事：
+
+1. 解析每个 URL 的尺寸/质量：`~tplv-…:W:H:qN` 与 `_offtrans__WxH`；
+2. 选「面积最大 → 质量最高」，并**优先排除 `.image` 后缀**；
+3. 返回 `[原图, 其余候选…]` 数组——原图排第一，同时保留兜底，避免 DYYY 跳过 `.image` 后无候选。
+
+日志（v30 起每会话最多 4 条）：
+
+```
+[img] 选图 -> 面积=5921280 质量q=80 后缀image=0（候选 3）
+```
+
+`1920 × 3084 = 5,921,280`，说明选中的就是原图。
+
+注意：原图尺寸由服务端决定，有的作品原图本身只有 400×762，这种情况下保存出来就是 400 宽，
+不是插件没生效。图集字段诊断（ivar dump、每条 URL 路径）默认关闭（`gImgDiagBudget = 0`），
+需要排查时把它改成 6 重新编译即可。
+
 ## 6. 日志
 
 路径（双写）：
@@ -203,7 +253,10 @@ make clean all
 - 服务端不下发更高档位时无解（模型里没有的档不能凭空造）；
 - 覆盖范围：短视频推荐流（`AWEPlayVideoViewController` / `AWEDPlayerViewController_Merge`）；
   直播、下载暂未覆盖；
-- 抖音升级后类名/字段可能变化，需重新确认三个 getter 与 `manualBitrateModels`。
+- 抖音升级后类名/字段可能变化，需重新确认三个 getter 与 `manualBitrateModels`；
+- 图集原图受服务端限制（有的作品原图本身只有 400px 宽，保存出来不可能更清晰）；
+- 视频下载走「按 vid 缓存的最高档」：同一视频需先在本次启动内播放过才有缓存，
+  否则只能拿到下载实例自身的梯子（可能比播放档低）。
 
 ## 11. 致谢与许可
 

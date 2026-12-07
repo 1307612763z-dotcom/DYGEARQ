@@ -1492,7 +1492,7 @@ static id DKQHookThumbCover(id self, SEL _cmd) {
 static IMP gOrigImgURLListGetter;
 static IMP gOrigImgOriginURLListGetter;
 static IMP gOrigImgDownloadURLListGetter;
-static int gImgDiagBudget = 6;
+static int gImgDiagBudget = 0;   /* v31：图集字段诊断默认关闭（排查时改回 6） */
 
 static void DKQLogURLStringList(const char *tag, id list) {
     unsigned long count = DKQCount(list);
@@ -1562,7 +1562,7 @@ static int DKQURLIsImageExt(const char *url) {
     return strcmp(buffer, "image") == 0;
 }
 
-static int gImgPickLogBudget = 8;
+static int gImgPickLogBudget = 4;   /* v31：选图日志每会话最多 4 条 */
 
 static id DKQPickBestImageURL(id list, long long wantW, long long wantH) {
     unsigned long count = DKQCount(list);
