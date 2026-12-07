@@ -1544,11 +1544,32 @@ static void DKQParseImageInfo(const char *url, long long *outW, long long *outH,
     *outW = w; *outH = h; *outQ = q;
 }
 
+/* 判断 URL 是否是 .image（动图容器格式）：DYYY 会跳过这种后缀 */
+static int DKQURLIsImageExt(const char *url) {
+    if (!url) return 0;
+    const char *end = url;
+    while (*end && *end != '?') end++;
+    const char *dot = NULL;
+    for (const char *p2 = url; p2 < end; p2++) {
+        if (*p2 == '.') dot = p2;
+        else if (*p2 == '/') dot = NULL;
+    }
+    if (!dot) return 0;
+    const char *ext = dot + 1;
+    if ((size_t)(end - ext) != 5) return 0;
+    char buffer[6] = {0};
+    for (int i = 0; i < 5; i++) buffer[i] = (char)((ext[i] >= 'A' && ext[i] <= 'Z') ? ext[i] + 32 : ext[i]);
+    return strcmp(buffer, "image") == 0;
+}
+
+static int gImgPickLogBudget = 8;
+
 static id DKQPickBestImageURL(id list, long long wantW, long long wantH) {
     unsigned long count = DKQCount(list);
-    id best = nil;
-    long long bestArea = -1;
+    id best = nil, bestNonImage = nil;
+    long long bestScore = -1, bestNonImageScore = -1;
     int bestQ = -1;
+
     for (unsigned long i = 0; i < count && i < 8; i++) {
         id item = DKQIndex(list, i);
         NSString *text = DKQText(item);
@@ -1558,18 +1579,40 @@ static id DKQPickBestImageURL(id list, long long wantW, long long wantH) {
         int q = 0;
         DKQParseImageInfo(utf8, &w, &h, &q);
         long long area = w * h;
-        /* 优先：面积最大；面积相同取质量高；都未知时取"恰好等于原图尺寸"的 */
         BOOL wantMatch = (wantW > 0 && wantH > 0 && w == wantW && h == wantH);
         long long score = area * 1000 + (wantMatch ? 500 : 0) + q;
-        if (score > bestArea) {
-            bestArea = score;
-            bestQ = q;
-            best = item;
+        if (score > bestScore) { bestScore = score; bestQ = q; best = item; }
+        if (!DKQURLIsImageExt(utf8) && score > bestNonImageScore) {
+            bestNonImageScore = score;
+            bestNonImage = item;
         }
     }
-    if (!best || bestArea <= 0) return nil;
-    DKQLog("[img] 选图 -> 面积=%lld 质量q=%d（候选 %lu）", bestArea / 1000, bestQ, count);
-    return best;
+    id chosen = bestNonImage ?: best;
+    if (!chosen || (bestNonImage ? bestNonImageScore : bestScore) <= 0) return nil;
+    if (gImgPickLogBudget > 0) {
+        gImgPickLogBudget--;
+        DKQLog("[img] 选图 -> 面积=%lld 质量q=%d 后缀image=%d（候选 %lu）",
+               (bestNonImage ? bestNonImageScore : bestScore) / 1000, bestQ,
+               DKQURLIsImageExt(({ NSString *t2 = DKQText(chosen); t2 ? [t2 UTF8String] : NULL; })) ? 1 : 0,
+               count);
+    }
+    return chosen;
+}
+
+/* 返回 [best, 其余候选...]，保证 DYYY 的"跳过 .image"逻辑仍有备选 */
+static id DKQArrayWithBestFirst(id best, id source) {
+    Class arrayClass = objc_getClass("NSMutableArray");
+    if (!arrayClass || !best) return nil;
+    id array = ((id (*)(Class, SEL))objc_msgSend)(arrayClass, sel_registerName("array"));
+    if (!array) return nil;
+    ((void (*)(id, SEL, id))objc_msgSend)(array, sel_registerName("addObject:"), best);
+    unsigned long count = DKQCount(source);
+    for (unsigned long i = 0; i < count && i < 8; i++) {
+        id item = DKQIndex(source, i);
+        if (!item || item == best) continue;
+        ((void (*)(id, SEL, id))objc_msgSend)(array, sel_registerName("addObject:"), item);
+    }
+    return array;
 }
 
 static id DKQHookImgURLList(id self, SEL _cmd) {
@@ -1590,8 +1633,8 @@ static id DKQHookImgURLList(id self, SEL _cmd) {
     long long wantH = DKQInt(DKQValue(self, DKQKey("height")));
     id best = DKQPickBestImageURL(value, wantW, wantH);
     if (best) {
-        id array = DKQArrayWithObject(best);
-        if (array) return array;   /* 只返回原图，DYYY 取第一个即可命中 */
+        id array = DKQArrayWithBestFirst(best, value);   /* 原图优先 + 其余候选兜底 */
+        if (array) return array;
     }
     return value;
 }
